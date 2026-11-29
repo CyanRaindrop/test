@@ -14,14 +14,82 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+
+      # ★ 云端画 logo：青色圆填满整张图，白色 H2 占圆宽的 2/3
+      - name: Make logo
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q python3-pil
+          sudo apt-get install -y -q fonts-cwtex-fs || true
+          python3 - <<'PY'
+          import subprocess, os
+          from PIL import Image, ImageDraw, ImageFont
+
+          out = subprocess.run("dpkg -L fonts-cwtex-fs | grep -i '\\.ttf$'",
+                               shell=True, capture_output=True, text=True).stdout.split()
+          if out:
+              font_path = out[0]
+          else:
+              font_path = subprocess.run(['fc-match', '-f', '%{file}', 'serif'],
+                                         capture_output=True, text=True).stdout
+
+          W, K = 600, 4            # 成品 600px，先放大 4 倍绘制再缩小，边缘更平滑
+          S = W * K
+          img = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+          ImageDraw.Draw(img).ellipse((0, 0, S - 1, S - 1), fill=(0, 188, 212, 255))
+
+          big = ImageFont.truetype(font_path, 1500)
+          small = ImageFont.truetype(font_path, 825)
+          tmp = Image.new('RGBA', (4000, 2800), (0, 0, 0, 0))
+          td = ImageDraw.Draw(tmp)
+          base = 1900
+          td.text((0, base), 'H', font=big, fill='white', anchor='ls')
+          hw = td.textlength('H', font=big)
+          td.text((hw, base + 150), '2', font=small, fill='white', anchor='ls')
+          tmp = tmp.crop(tmp.getbbox())
+
+          tw = int(S * 2 / 3)
+          th = int(tmp.height * tw / tmp.width)
+          tmp = tmp.resize((tw, th), Image.LANCZOS)
+          img.paste(tmp, ((S - tw) // 2, (S - th) // 2), tmp)
+          img = img.resize((W, W), Image.LANCZOS)
+
+          os.makedirs('demo-res', exist_ok=True)
+          img.save('demo-res/logo.png')
+          PY
+
       - run: |
           flutter create --platforms=android demo
           cp app_src/main.dart demo/lib/main.dart
           sed -i 's/android:label="[^"]*"/android:label="H2"/' demo/android/app/src/main/AndroidManifest.xml
 
-          # ★ 透明图标：系统启动窗口里的图标换成它，就看不见了
-          mkdir -p demo/android/app/src/main/res/drawable
-          cat > demo/android/app/src/main/res/drawable/splash_empty.xml <<'EOF'
+          # ★ 把 logo 放进项目，并在 pubspec 里登记，再添加取色依赖
+          mkdir -p demo/assets
+          cp demo-res/logo.png demo/assets/logo.png
+          sed -i 's/^  uses-material-design: true/  uses-material-design: true\n  assets:\n    - assets\/logo.png/' demo/pubspec.yaml
+          (cd demo && flutter pub add dynamic_color)
+
+          RES=demo/android/app/src/main/res
+
+          # ★ 安卓 11 及以下：启动窗口纯色（白天白、夜间黑），不放图标
+          mkdir -p $RES/drawable $RES/drawable-v21 $RES/drawable-night $RES/drawable-night-v21
+          cat > $RES/drawable/launch_background.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+              <item android:drawable="@android:color/white" />
+          </layer-list>
+          EOF
+          cp $RES/drawable/launch_background.xml $RES/drawable-v21/launch_background.xml
+          cat > $RES/drawable-night/launch_background.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+              <item android:drawable="@android:color/black" />
+          </layer-list>
+          EOF
+          cp $RES/drawable-night/launch_background.xml $RES/drawable-night-v21/launch_background.xml
+
+          # ★ 安卓 12 及以上：背景取系统主题色，图标用透明占位
+          cat > $RES/drawable/splash_empty.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
               <solid android:color="#00000000" />
@@ -29,13 +97,21 @@ jobs:
           </shape>
           EOF
 
-          # ★ 安卓 12+ 的启动窗口：背景色 + 透明图标
-          mkdir -p demo/android/app/src/main/res/values-v31
-          cat > demo/android/app/src/main/res/values-v31/styles.xml <<'EOF'
+          mkdir -p $RES/values-v31 $RES/values-night-v31
+          cat > $RES/values-v31/styles.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <style name="LaunchTheme" parent="@android:style/Theme.Light.NoTitleBar">
-                  <item name="android:windowSplashScreenBackground">#00BCD4</item>
+                  <item name="android:windowSplashScreenBackground">@android:color/system_neutral1_10</item>
+                  <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_empty</item>
+              </style>
+          </resources>
+          EOF
+          cat > $RES/values-night-v31/styles.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="LaunchTheme" parent="@android:style/Theme.Light.NoTitleBar">
+                  <item name="android:windowSplashScreenBackground">@android:color/system_neutral1_900</item>
                   <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_empty</item>
               </style>
           </resources>
