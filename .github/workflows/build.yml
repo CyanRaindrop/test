@@ -62,13 +62,14 @@ jobs:
           flutter create --platforms=android demo
           cp app_src/main.dart demo/lib/main.dart
           sed -i 's/android:label="[^"]*"/android:label="H2"/' demo/android/app/src/main/AndroidManifest.xml
+          # ★ 保存到相册需要的权限（只影响较老的安卓版本）
+          sed -i 's#<application#<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />\n    <application android:requestLegacyExternalStorage="true"#' demo/android/app/src/main/AndroidManifest.xml
 
           # ★ 把 logo 放进项目，并在 pubspec 里登记，再添加取色依赖
           mkdir -p demo/assets
           cp demo-res/logo.png demo/assets/logo.png
           sed -i 's/^  uses-material-design: true/  uses-material-design: true\n  assets:\n    - assets\/logo.png/' demo/pubspec.yaml
-          (cd demo && flutter pub add dynamic_color)
-
+          (cd demo && flutter pub add dynamic_color gal share_plus)
           RES=demo/android/app/src/main/res
 
           # ★ 安卓 11 及以下：启动窗口纯色（白天白、夜间黑），不放图标
