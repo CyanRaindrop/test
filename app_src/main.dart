@@ -1,10 +1,13 @@
+import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
+import 'package:gal/gal.dart';
+import 'package:share_plus/share_plus.dart';
 
-// ★ 启动弹跳页的圆形大小：屏幕宽度 × 这个比例
 const double circleRatio = 0.2;
-
 const Color fallbackLight = Color(0xFFFFFFFF);
 const Color fallbackDark = Color(0xFF000000);
 
@@ -40,7 +43,7 @@ class MyApp extends StatelessWidget {
       );
 }
 
-// ───────────── 启动弹跳页（和之前一样） ─────────────
+// ───────────── 启动弹跳页（不变） ─────────────
 class SplashPage extends StatefulWidget {
   const SplashPage({super.key});
   @override
@@ -93,9 +96,15 @@ class _SplashPageState extends State<SplashPage>
 }
 
 // ───────────── 主页：渐变生成器 ─────────────
-
-// ★ 渐变类型：线性 / 径向 / 扫描
 enum GType { linear, radial, sweep }
+
+// ★ 导出尺寸：名称 + 宽 + 高（单位：像素）
+class SizePreset {
+  final String label;
+  final int w, h;
+  const SizePreset(this.label, this.w, this.h);
+  String get text => '${label.isEmpty ? '' : '$label '}$w×$h';
+}
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -104,13 +113,14 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  bool landscape = false; // false = 竖屏壁纸，true = 横屏壁纸
+  bool landscape = false;
   GType type = GType.linear;
   List<Color> colors = [const Color(0xFF54A0FF), const Color(0xFFFF9FF3)];
-  int sel = 0; // 当前选中的颜色点
-  double angle = 45; // 角度
+  int sel = 0;
+  double angle = 45;
+  int sizeIdx = 0; // 当前选中的导出尺寸
+  bool busy = false; // 正在生成图片时为 true，避免重复点击
 
-  // ★ 预设颜色，想换可以直接改这里的色值
   static const presets = [
     Color(0xFFFF6B6B), Color(0xFFFF9F43), Color(0xFFFECA57),
     Color(0xFF1DD1A1), Color(0xFF00D2D3), Color(0xFF54A0FF),
@@ -118,7 +128,26 @@ class _HomePageState extends State<HomePage> {
     Color(0xFF222F3E), Color(0xFFFFFFFF), Color(0xFF8395A7),
   ];
 
-  // ★ 根据当前设置生成渐变
+  // ★ 导出尺寸列表：竖屏的第一项是本机分辨率，其余是常见尺寸
+  List<SizePreset> sizeList() {
+    if (landscape) {
+      return const [
+        SizePreset('1080p', 1920, 1080),
+        SizePreset('2K', 2560, 1440),
+        SizePreset('4K', 3840, 2160),
+      ];
+    }
+    final mq = MediaQuery.of(context);
+    final dpr = mq.devicePixelRatio;
+    return [
+      SizePreset('本机', (mq.size.width * dpr).round(),
+          (mq.size.height * dpr).round()),
+      const SizePreset('', 1080, 1920),
+      const SizePreset('', 1080, 2400),
+      const SizePreset('', 1440, 3200),
+    ];
+  }
+
   Gradient buildGradient() {
     final rad = angle * pi / 180;
     switch (type) {
@@ -131,14 +160,12 @@ class _HomePageState extends State<HomePage> {
       case GType.radial:
         return RadialGradient(radius: 1.0, colors: colors);
       case GType.sweep:
-        // 末尾补上第一个颜色，让一圈首尾衔接，没有生硬的接缝
         return SweepGradient(
             transform: GradientRotation(rad),
             colors: [...colors, colors.first]);
     }
   }
 
-  // ★ 随机：颜色数量不变，换一组和谐的随机色
   void randomize() {
     final r = Random();
     final h = r.nextDouble() * 360;
@@ -166,7 +193,71 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  // 小圆点：用来显示颜色点和预设色
+  // ───── ★ 导出部分 ─────
+
+  // 按目标尺寸，把当前渐变画成 PNG 图片数据
+  Future<Uint8List> renderPng(SizePreset p) async {
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    final rect = Rect.fromLTWH(0, 0, p.w.toDouble(), p.h.toDouble());
+    canvas.drawRect(rect, Paint()..shader = buildGradient().createShader(rect));
+    final picture = recorder.endRecording();
+    final img = await picture.toImage(p.w, p.h);
+    final data = await img.toByteData(format: ui.ImageByteFormat.png);
+    img.dispose();
+    return data!.buffer.asUint8List();
+  }
+
+  void toast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  // 保存到相册（相册里会出现名为 H2 的文件夹）
+  Future<void> save() async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      final p = sizeList()[sizeIdx];
+      final bytes = await renderPng(p);
+      if (!await Gal.hasAccess()) {
+        if (!await Gal.requestAccess()) {
+          toast('没有相册权限，无法保存');
+          return;
+        }
+      }
+      final file = File(
+          '${Directory.systemTemp.path}/H2_${DateTime.now().millisecondsSinceEpoch}.png');
+      await file.writeAsBytes(bytes);
+      await Gal.putImage(file.path, album: 'H2');
+      toast('已保存到相册：${p.w}×${p.h}');
+    } catch (e) {
+      toast('保存失败：$e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  // 分享：调出系统分享面板，可发给微信、邮箱、网盘等
+  Future<void> shareImage() async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      final p = sizeList()[sizeIdx];
+      final bytes = await renderPng(p);
+      await SharePlus.instance.share(ShareParams(
+        files: [XFile.fromData(bytes, mimeType: 'image/png')],
+        fileNameOverrides: ['H2_${p.w}x${p.h}.png'],
+      ));
+    } catch (e) {
+      toast('分享失败：$e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Widget dot(Color c,
       {bool selected = false,
       double size = 36,
@@ -194,15 +285,16 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
-    final screen = MediaQuery.of(context).size;
-    // ★ 竖屏用你手机的屏幕比例，横屏用 16:9
-    final ratio = landscape ? 16 / 9 : screen.width / screen.height;
+    final sizes = sizeList();
+    if (sizeIdx >= sizes.length) sizeIdx = 0;
+    final cur = sizes[sizeIdx];
+    // ★ 预览比例 = 当前选中的导出尺寸的比例，所见即所得
+    final ratio = cur.w / cur.h;
 
     return Scaffold(
       body: SafeArea(
         child: Column(
           children: [
-            // ① 预览区：点一下也会随机换色
             Expanded(
               child: Center(
                 child: Padding(
@@ -222,8 +314,6 @@ class _HomePageState extends State<HomePage> {
                 ),
               ),
             ),
-
-            // ② 控制区
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
               child: Column(
@@ -244,11 +334,33 @@ class _HomePageState extends State<HomePage> {
                               icon: Icon(Icons.desktop_windows)),
                         ],
                         selected: {landscape},
-                        onSelectionChanged: (s) =>
-                            setState(() => landscape = s.first),
+                        onSelectionChanged: (s) => setState(() {
+                          landscape = s.first;
+                          sizeIdx = 0;
+                        }),
                       ),
                     ),
                   ]),
+                  const SizedBox(height: 8),
+
+                  // ★ 导出尺寸选择（可左右滑动）
+                  SizedBox(
+                    height: 40,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      children: [
+                        for (int i = 0; i < sizes.length; i++)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ChoiceChip(
+                              label: Text(sizes[i].text),
+                              selected: i == sizeIdx,
+                              onSelected: (_) => setState(() => sizeIdx = i),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                   const SizedBox(height: 8),
 
                   // 渐变类型
@@ -268,7 +380,7 @@ class _HomePageState extends State<HomePage> {
                   ]),
                   const SizedBox(height: 12),
 
-                  // 当前的颜色点：点击选中，长按删除，+ 号增加（最多 3 个）
+                  // 颜色点
                   Row(children: [
                     for (int i = 0; i < colors.length; i++)
                       dot(colors[i],
@@ -302,14 +414,13 @@ class _HomePageState extends State<HomePage> {
                         ),
                       ),
                     const Spacer(),
-                    // ★ 调色按钮：打开调色面板
                     IconButton.filledTonal(
                         onPressed: openPicker,
                         icon: const Icon(Icons.palette)),
                   ]),
                   const SizedBox(height: 8),
 
-                  // 预设色：点一下，改当前选中的颜色点
+                  // 预设色
                   SizedBox(
                     height: 32,
                     child: ListView(
@@ -323,7 +434,7 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ),
 
-                  // 角度（径向渐变没有角度，隐藏）
+                  // 角度
                   if (type != GType.radial)
                     Row(children: [
                       const Text('角度'),
@@ -334,18 +445,32 @@ class _HomePageState extends State<HomePage> {
                             max: 360,
                             onChanged: (v) => setState(() => angle = v)),
                       ),
-                      SizedBox(
-                          width: 40, child: Text('${angle.round()}°')),
+                      SizedBox(width: 40, child: Text('${angle.round()}°')),
                     ]),
 
-                  // 随机按钮
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                        onPressed: randomize,
-                        icon: const Icon(Icons.shuffle),
-                        label: const Text('随机')),
-                  ),
+                  // ★ 底部三个按钮：随机 / 保存 / 分享
+                  Row(children: [
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                          onPressed: busy ? null : randomize,
+                          icon: const Icon(Icons.shuffle),
+                          label: const Text('随机')),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.icon(
+                          onPressed: busy ? null : save,
+                          icon: const Icon(Icons.download),
+                          label: Text(busy ? '生成中…' : '保存')),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                          onPressed: busy ? null : shareImage,
+                          icon: const Icon(Icons.share),
+                          label: const Text('分享')),
+                    ),
+                  ]),
                 ],
               ),
             ),
@@ -356,7 +481,7 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
-// ───────────── 调色面板：色相 / 饱和度 / 明度 ─────────────
+// ───────────── 调色面板（不变） ─────────────
 class HsvPicker extends StatefulWidget {
   final Color initial;
   final ValueChanged<Color> onChanged;
